@@ -6,11 +6,13 @@ import { parseTransactionMessage } from '@/lib/parser';
 // ตรวจสอบความถูกต้องของ LINE Signature ด้วย HMAC-SHA256
 function verifyLineSignature(body: string, signature: string | null, channelSecret: string): boolean {
   if (!signature || !channelSecret) return false;
+  const cleanSecret = channelSecret.trim();
+  const cleanSignature = signature.trim();
   const hash = crypto
-    .createHmac('sha256', channelSecret)
-    .update(body)
+    .createHmac('sha256', cleanSecret)
+    .update(Buffer.from(body, 'utf8'))
     .digest('base64');
-  return hash === signature;
+  return hash === cleanSignature;
 }
 
 // ฟังก์ชันส่งข้อความตอบกลับ LINE (Reply Message)
@@ -73,8 +75,8 @@ export async function POST(request: NextRequest) {
     const rawBody = await request.text();
     const signature = request.headers.get('x-line-signature');
     const isSimulator = request.headers.get('x-is-simulator') === 'true';
-    const channelSecret = process.env.LINE_CHANNEL_SECRET || '';
-    const channelAccessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN || '';
+    const channelSecret = (process.env.LINE_CHANNEL_SECRET || '').trim();
+    const channelAccessToken = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
 
     // 1. ตรวจสอบ Signature ถ้ามีการกำหนด LINE_CHANNEL_SECRET ไว้ (ยกเว้นกรณีจำลองจากกล่อง Simulator บนเว็บ)
     if (!isSimulator && channelSecret && !verifyLineSignature(rawBody, signature, channelSecret)) {
