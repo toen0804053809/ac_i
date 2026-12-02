@@ -62,31 +62,55 @@ const CATEGORY_RULES: { category: string; keywords: string[] }[] = [
   },
 ];
 
+// ข้อความที่ไม่ใช่รายการเงินเข้า-ออก (เช่น OTP, โปรโมชัน)
+const IGNORE_KEYWORDS = [
+  'otp', 'รหัสผ่าน', 'ref:', 'รหัสยืนยัน', 'password', 'รหัสอ้างอิงเพื่อยืนยัน',
+  'เข้าสู่ระบบ', 'login'
+];
+
 const INCOME_KEYWORDS = [
   'รับโอน', 'เงินเข้า', 'ได้รับเงิน', 'รับเงิน', 'โอนเข้า', 'เงินเดือน',
-  'โบนัส', 'รายรับ', 'รายได้', 'เงินคืน', 'cashback', 'deposit',
-  'received', 'ได้เงิน', 'เงินโอนเข้า', 'ยอดเงินเข้า'
+  'โบนัส', 'รายรับ', 'รายได้', 'เงินคืน', 'คืนเงิน', 'cashback', 'deposit',
+  'received', 'ได้เงิน', 'เงินโอนเข้า', 'ยอดเงินเข้า', 'ยอดเข้า', 'ฝากเงิน', 'เงินฝาก'
 ];
 
 const EXPENSE_KEYWORDS = [
-  'โอนเงิน', 'จ่าย', 'ชำระ', 'หักบัญชี', 'โอนออก', 'ถอนเงิน', 'ซื้อ',
-  'ค่า', 'expense', 'payment', 'paid', 'withdraw', 'spent', 'หักเงิน',
-  'ชำระเงิน', 'โอนสำเร็จ', 'รายการใช้จ่าย'
+  'เงินออก', 'โอนเงินออก', 'โอนเงิน', 'จ่าย', 'ชำระ', 'หักบัญชี', 'โอนออก',
+  'ถอนเงิน', 'ถอน', 'ซื้อ', 'ค่า', 'expense', 'payment', 'paid', 'withdraw',
+  'spent', 'หักเงิน', 'หักยอด', 'ตัดบัตร', 'รูดบัตร', 'ชำระเงิน', 'โอนสำเร็จ',
+  'รายการใช้จ่าย', 'จ่ายบิล', 'ใช้จ่าย'
 ];
 
-// Helper to extract amount numbers correctly (handling commas and decimals)
+// Helper to extract amount numbers correctly (handling commas, decimals, and ignoring balance/dates/accounts)
 function extractAmount(text: string): number | null {
+  // ตัดข้อความส่วน "ยอดคงเหลือ" ออกก่อน เพื่อไม่ให้เผลอดึงยอดคงเหลือมาเป็นยอดธุรกรรม
+  const textWithoutBalance = text.replace(/(?:ยอดคงเหลือ|คงเหลือ|ยอดเงินคงเหลือ|balance)[\s\S]*$/i, '').trim() || text;
+
+  // ลบวันที่ (dd/mm/yyyy), เวลา (hh:mm), และเลขบัญชีที่ปิดบัง (xxx-x-x1234-x, x1234) เพื่อไม่ให้ปนกับยอดเงิน
+  const sanitized = textWithoutBalance
+    .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
+    .replace(/[xX*]{1,5}[-xX*\d]*\d{2,4}[-xX*]*/g, ' ');
+
   // 1. Look for explicit pattern: (จำนวน/ยอดเงิน/เงิน) [number] (บาท/บ./baht/thb)
-  const patternWithContext = /(?:จำนวน|ยอดเงิน|เงิน)?\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:บาท|บ\.|baht|thb)/i;
-  const matchContext = text.match(patternWithContext);
+  const patternWithContext = /(?:จำนวน|ยอดเงิน|ยอด|เงิน)?\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:บาท|บ\.|baht|thb)/i;
+  const matchContext = sanitized.match(patternWithContext);
   if (matchContext && matchContext[1]) {
     const val = parseFloat(matchContext[1].replace(/,/g, ''));
     if (!isNaN(val) && val > 0) return val;
   }
 
+  // 1.5 Currency prefix pattern: THB 1,250.00 or ฿150.00
+  const patternPrefixCurrency = /(?:THB|฿)\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i;
+  const matchPrefixCurrency = sanitized.match(patternPrefixCurrency);
+  if (matchPrefixCurrency && matchPrefixCurrency[1]) {
+    const val = parseFloat(matchPrefixCurrency[1].replace(/,/g, ''));
+    if (!isNaN(val) && val > 0) return val;
+  }
+
   // 2. Look for sign prefixed number: +500, -250.50
   const patternSign = /(?:^|\s)([+-])\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/;
-  const matchSign = text.match(patternSign);
+  const matchSign = sanitized.match(patternSign);
   if (matchSign && matchSign[2]) {
     const val = parseFloat(matchSign[2].replace(/,/g, ''));
     if (!isNaN(val) && val > 0) return val;
@@ -95,7 +119,7 @@ function extractAmount(text: string): number | null {
   // 3. Fallback: match any number with optional commas and decimals
   // Note: [0-9]{1,3}(?:,[0-9]{3})+ must be tested FIRST, then plain [0-9]+
   const patternGeneral = /(?:^|[^\d,])([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?:[^\d,]|$)/;
-  const matchGeneral = text.match(patternGeneral);
+  const matchGeneral = sanitized.match(patternGeneral);
   if (matchGeneral && matchGeneral[1]) {
     const val = parseFloat(matchGeneral[1].replace(/,/g, ''));
     if (!isNaN(val) && val > 0) return val;
@@ -110,13 +134,21 @@ export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync
   const cleanText = text.trim();
   const lowerText = cleanText.toLowerCase();
 
+  // 0. ข้ามข้อความ OTP หรือการแจ้งเตือนเข้าสู่ระบบ
+  if (IGNORE_KEYWORDS.some(kw => lowerText.includes(kw))) {
+    return null;
+  }
+
   // 1. Detect Bank Source
   let bankSource = defaultSource;
-  if (/kbank|กสิกร|k plus/i.test(cleanText)) bankSource = 'KBank';
+  if (/kbank|กสิกร|k plus|kplus/i.test(cleanText)) bankSource = 'KBank';
   else if (/scb|ไทยพาณิชย์|แม่มณี/i.test(cleanText)) bankSource = 'SCB';
-  else if (/ktb|กรุงไทย|next/i.test(cleanText)) bankSource = 'Krungthai';
+  else if (/ktb|กรุงไทย|next|connext/i.test(cleanText)) bankSource = 'Krungthai';
   else if (/ttb|ทีทีบี/i.test(cleanText)) bankSource = 'TTB';
-  else if (/gsb|ออมสิน/i.test(cleanText)) bankSource = 'GSB';
+  else if (/bbl|กรุงเทพ|บัวหลวง/i.test(cleanText)) bankSource = 'Bangkok Bank';
+  else if (/bay|กรุงศรี|kma/i.test(cleanText)) bankSource = 'Krungsri';
+  else if (/gsb|ออมสิน|mymo/i.test(cleanText)) bankSource = 'GSB';
+  else if (/truemoney|ทรูมันนี่/i.test(cleanText)) bankSource = 'TrueMoney';
   else if (/promptpay|พร้อมเพย์/i.test(cleanText)) bankSource = 'PromptPay';
 
   // 2. Extract Amount
