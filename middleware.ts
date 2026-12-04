@@ -5,6 +5,7 @@ const PUBLIC_API_PREFIXES = [
   '/api/auth/',
   '/api/line-webhook',
   '/api/auto-sync',
+  '/api/cron/',
 ];
 
 export async function middleware(request: NextRequest) {

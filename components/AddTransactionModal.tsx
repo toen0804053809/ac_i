@@ -1,12 +1,22 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { X, CheckCircle2, Loader2, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
-import { TransactionType } from '@/lib/types';
-import { CATEGORY_LIST, BANK_SOURCES } from '@/lib/constants';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  X,
+  CheckCircle2,
+  Loader2,
+  ArrowDownLeft,
+  ArrowUpRight,
+  ArrowLeftRight,
+} from 'lucide-react';
+import { CustomCategory, Transaction, TransactionType } from '@/lib/types';
+import { CATEGORY_LIST, BANK_SOURCES, DEFAULT_OWNERS, PRIMARY_OWNER, getOwnerMeta } from '@/lib/constants';
 
 interface AddTransactionModalProps {
   isOpen: boolean;
+  editingTransaction?: Transaction | null;
+  defaultOwner?: string;
+  customCategories?: CustomCategory[];
   onClose: () => void;
   onSuccess: () => void;
   onToast: (msg: string, type?: 'success' | 'error') => void;
@@ -14,40 +24,92 @@ interface AddTransactionModalProps {
 
 const QUICK_AMOUNTS = [50, 100, 200, 500, 1000];
 
-function getLocalDateTimeValue() {
-  const now = new Date();
-  const offset = now.getTimezoneOffset();
-  const local = new Date(now.getTime() - offset * 60000);
+function toLocalDateTimeInput(iso?: string) {
+  const dateObj = iso ? new Date(iso) : new Date();
+  const safe = isNaN(dateObj.getTime()) ? new Date() : dateObj;
+  const offset = safe.getTimezoneOffset();
+  const local = new Date(safe.getTime() - offset * 60000);
   return local.toISOString().slice(0, 16);
 }
 
 export default function AddTransactionModal({
   isOpen,
+  editingTransaction = null,
+  defaultOwner = PRIMARY_OWNER,
+  customCategories = [],
   onClose,
   onSuccess,
   onToast,
 }: AddTransactionModalProps) {
+  const isEditing = Boolean(editingTransaction);
+
   const [type, setType] = useState<TransactionType>('EXPENSE');
+  const [ownerName, setOwnerName] = useState<string>(PRIMARY_OWNER);
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState(CATEGORY_LIST[0].name);
   const [bankSource, setBankSource] = useState('Web Manual');
-  const [date, setDate] = useState(getLocalDateTimeValue);
+  const [date, setDate] = useState(() => toLocalDateTimeInput());
   const [note, setNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (isOpen) {
-      setDate(getLocalDateTimeValue());
+  const ownerChoices = useMemo(() => {
+    const base = [...DEFAULT_OWNERS, 'ส่วนกลาง'];
+    if (editingTransaction?.owner_name && !base.includes(editingTransaction.owner_name)) {
+      return [...base, editingTransaction.owner_name];
     }
-  }, [isOpen]);
+    return base;
+  }, [editingTransaction]);
 
-  // เปลี่ยนหมวดหมู่เริ่มต้นให้สอดคล้องเมื่อสลับรายรับ-รายจ่าย
+  // รวมหมวดหมู่มาตรฐาน + หมวดหมู่ที่ผู้ใช้สร้างเอง
+  const allCategories = useMemo(() => {
+    const base = CATEGORY_LIST.map((c) => ({ name: c.name, emoji: c.emoji }));
+    const existingNames = new Set(base.map((b) => b.name));
+    const extras = customCategories
+      .filter((c) => !existingNames.has(c.name))
+      .map((c) => ({ name: c.name, emoji: c.emoji || '📌' }));
+    return [...base, ...extras];
+  }, [customCategories]);
+
+  // รวมแหล่งที่มา (เผื่อรายการเดิมมีชื่อแหล่งที่มาพิเศษ)
+  const allSources = useMemo(() => {
+    if (editingTransaction?.bank_source && !BANK_SOURCES.includes(editingTransaction.bank_source)) {
+      return [editingTransaction.bank_source, ...BANK_SOURCES];
+    }
+    return BANK_SOURCES;
+  }, [editingTransaction]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    if (editingTransaction) {
+      setType(editingTransaction.type);
+      setOwnerName(editingTransaction.owner_name || PRIMARY_OWNER);
+      setAmount(String(editingTransaction.amount));
+      setCategory(editingTransaction.category || CATEGORY_LIST[0].name);
+      setBankSource(editingTransaction.bank_source || 'Web Manual');
+      setDate(toLocalDateTimeInput(editingTransaction.transaction_date));
+      setNote(editingTransaction.raw_message || '');
+    } else {
+      setType('EXPENSE');
+      setOwnerName(defaultOwner && defaultOwner !== 'ALL' ? defaultOwner : PRIMARY_OWNER);
+      setAmount('');
+      setCategory(CATEGORY_LIST[0].name);
+      setBankSource('Web Manual');
+      setDate(toLocalDateTimeInput());
+      setNote('');
+    }
+  }, [isOpen, editingTransaction, defaultOwner]);
+
   const handleSwitchType = (nextType: TransactionType) => {
     setType(nextType);
-    if (nextType === 'INCOME') {
-      setCategory('เงินเดือนและรายได้');
-    } else if (category === 'เงินเดือนและรายได้') {
-      setCategory('อาหารและเครื่องดื่ม');
+    if (!isEditing) {
+      if (nextType === 'INCOME') {
+        setCategory('เงินเดือนและรายได้');
+      } else if (nextType === 'TRANSFER') {
+        setCategory('โอนย้ายบัญชี');
+      } else if (category === 'เงินเดือนและรายได้' || category === 'โอนย้ายบัญชี') {
+        setCategory('อาหารและเครื่องดื่ม');
+      }
     }
   };
 
@@ -66,17 +128,24 @@ export default function AddTransactionModal({
 
     try {
       setIsSubmitting(true);
+      const method = isEditing ? 'PATCH' : 'POST';
+      const payload = {
+        ...(isEditing && editingTransaction ? { id: editingTransaction.id } : {}),
+        type,
+        owner_name: ownerName,
+        amount: num,
+        category,
+        bank_source: bankSource,
+        raw_message:
+          note.trim() ||
+          `${type === 'INCOME' ? 'รายรับ' : type === 'TRANSFER' ? 'โอนย้ายบัญชี' : 'รายจ่าย'}: ${category}`,
+        transaction_date: new Date(date).toISOString(),
+      };
+
       const res = await fetch('/api/transactions', {
-        method: 'POST',
+        method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type,
-          amount: num,
-          category,
-          bank_source: bankSource,
-          raw_message: note.trim() || `${type === 'INCOME' ? 'รายรับ' : 'รายจ่าย'}: ${category}`,
-          transaction_date: new Date(date).toISOString(),
-        }),
+        body: JSON.stringify(payload),
       });
 
       const json = await res.json();
@@ -85,10 +154,10 @@ export default function AddTransactionModal({
         return;
       }
 
-      setAmount('');
-      setNote('');
       onToast(
-        `บันทึก${type === 'INCOME' ? 'รายรับ' : 'รายจ่าย'} ฿${num.toLocaleString('th-TH', { minimumFractionDigits: 2 })} สำเร็จ`,
+        isEditing
+          ? `แก้ไขรายการ #${editingTransaction?.id} สำเร็จ`
+          : `บันทึก${type === 'INCOME' ? 'รายรับ' : type === 'TRANSFER' ? 'โอนย้ายบัญชี' : 'รายจ่าย'} ฿${num.toLocaleString('th-TH', { minimumFractionDigits: 2 })} สำเร็จ`,
         'success'
       );
       onSuccess();
@@ -114,8 +183,14 @@ export default function AddTransactionModal({
         {/* Modal Header */}
         <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">เพิ่มรายการใหม่</h2>
-            <p className="text-xs text-slate-500 mt-0.5">บันทึกรายรับหรือรายจ่ายลงฐานข้อมูลทันที</p>
+            <h2 className="text-lg font-bold text-slate-900">
+              {isEditing ? `แก้ไขรายการ #${editingTransaction?.id}` : 'เพิ่มรายการใหม่'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isEditing
+                ? 'ปรับแก้หมวดหมู่ ประเภท ยอดเงิน หรือรายละเอียดย้อนหลังได้ทันที'
+                : 'บันทึกรายรับ รายจ่าย หรือโอนย้ายบัญชีลงฐานข้อมูลทันที'}
+            </p>
           </div>
           <button
             type="button"
@@ -129,12 +204,12 @@ export default function AddTransactionModal({
 
         {/* Modal Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-5 overflow-y-auto">
-          {/* Type Switcher */}
-          <div className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-2xl">
+          {/* Type Switcher (3 Options) */}
+          <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-slate-100 rounded-2xl">
             <button
               type="button"
               onClick={() => handleSwitchType('EXPENSE')}
-              className={`py-2.5 px-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
+              className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-all ${
                 type === 'EXPENSE'
                   ? 'bg-rose-500 text-white shadow-md shadow-rose-500/25'
                   : 'text-slate-600 hover:text-slate-900'
@@ -146,7 +221,7 @@ export default function AddTransactionModal({
             <button
               type="button"
               onClick={() => handleSwitchType('INCOME')}
-              className={`py-2.5 px-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
+              className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-all ${
                 type === 'INCOME'
                   ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/25'
                   : 'text-slate-600 hover:text-slate-900'
@@ -155,6 +230,56 @@ export default function AddTransactionModal({
               <ArrowDownLeft className="w-4 h-4" />
               <span>รายรับ</span>
             </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchType('TRANSFER')}
+              className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                type === 'TRANSFER'
+                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/25'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ArrowLeftRight className="w-4 h-4" />
+              <span>โอนย้าย</span>
+            </button>
+          </div>
+
+          {type === 'TRANSFER' && (
+            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200/80 text-xs text-indigo-700">
+              💡 รายการ <strong>โอนย้ายบัญชีตัวเอง</strong> จะถูกบันทึกเก็บประวัติไว้โดย <strong>ไม่นำไปบวกเพิ่ม</strong> ในยอดรายรับหรือรายจ่ายรวม
+            </div>
+          )}
+
+          {/* Owner Selector */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+              เจ้าของรายการ (Owner)
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {ownerChoices.map((owner) => {
+                const selected = ownerName === owner;
+                const meta = getOwnerMeta(owner);
+                return (
+                  <button
+                    key={owner}
+                    type="button"
+                    onClick={() => setOwnerName(owner)}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all ${
+                      selected
+                        ? 'bg-[#0A1F1C] border-[#0A1F1C] text-white shadow-sm'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center ${meta.avatarClass}`}
+                    >
+                      {meta.initial}
+                    </span>
+                    <span className="truncate">{owner}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Amount Input */}
@@ -165,7 +290,11 @@ export default function AddTransactionModal({
             <div className="relative">
               <span
                 className={`absolute left-4 top-1/2 -translate-y-1/2 text-xl font-bold ${
-                  type === 'INCOME' ? 'text-emerald-600' : 'text-rose-500'
+                  type === 'INCOME'
+                    ? 'text-emerald-600'
+                    : type === 'TRANSFER'
+                      ? 'text-indigo-600'
+                      : 'text-rose-500'
                 }`}
               >
                 ฿
@@ -182,28 +311,29 @@ export default function AddTransactionModal({
               />
             </div>
 
-            {/* Quick amount buttons */}
-            <div className="flex flex-wrap gap-1.5 mt-2.5">
-              {QUICK_AMOUNTS.map((val) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => handleQuickAdd(val)}
-                  className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-100 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 transition-colors"
-                >
-                  +{val.toLocaleString()}
-                </button>
-              ))}
-              {amount && (
-                <button
-                  type="button"
-                  onClick={() => setAmount('')}
-                  className="px-2.5 py-1 text-xs font-medium rounded-lg text-rose-500 hover:bg-rose-50 transition-colors ml-auto"
-                >
-                  ล้างค่า
-                </button>
-              )}
-            </div>
+            {!isEditing && (
+              <div className="flex flex-wrap gap-1.5 mt-2.5">
+                {QUICK_AMOUNTS.map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => handleQuickAdd(val)}
+                    className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-100 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 transition-colors"
+                  >
+                    +{val.toLocaleString()}
+                  </button>
+                ))}
+                {amount && (
+                  <button
+                    type="button"
+                    onClick={() => setAmount('')}
+                    className="px-2.5 py-1 text-xs font-medium rounded-lg text-rose-500 hover:bg-rose-50 transition-colors ml-auto"
+                  >
+                    ล้างค่า
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Category Grid Selector */}
@@ -211,21 +341,21 @@ export default function AddTransactionModal({
             <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
               หมวดหมู่
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {CATEGORY_LIST.map((cat) => {
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
+              {allCategories.map((cat) => {
                 const selected = category === cat.name;
                 return (
                   <button
                     key={cat.name}
                     type="button"
                     onClick={() => setCategory(cat.name)}
-                    className={`p-2.5 rounded-xl border text-left transition-all flex flex-col gap-1 ${
+                    className={`p-2.5 rounded-xl border text-left transition-all flex items-center gap-2 ${
                       selected
                         ? 'bg-[#0A1F1C] border-[#0A1F1C] text-white shadow-md'
                         : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
                     }`}
                   >
-                    <span className="text-base leading-none">{cat.emoji}</span>
+                    <span className="text-base leading-none shrink-0">{cat.emoji}</span>
                     <span className="text-[11px] font-semibold truncate">{cat.name}</span>
                   </button>
                 );
@@ -244,7 +374,7 @@ export default function AddTransactionModal({
                 onChange={(e) => setBankSource(e.target.value)}
                 className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
               >
-                {BANK_SOURCES.map((src) => (
+                {allSources.map((src) => (
                   <option key={src} value={src}>
                     {src}
                   </option>
@@ -272,7 +402,7 @@ export default function AddTransactionModal({
             </label>
             <input
               type="text"
-              placeholder="เช่น ข้าวมันไก่, เติมน้ำมัน, ค่าทางด่วน"
+              placeholder="เช่น ข้าวมันไก่, เติมน้ำมัน, โอนเข้าบัญชีออมทรัพย์"
               value={note}
               onChange={(e) => setNote(e.target.value)}
               className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
@@ -294,7 +424,9 @@ export default function AddTransactionModal({
               className={`flex-[2] py-3 px-4 rounded-xl text-white font-semibold text-sm shadow-lg flex items-center justify-center gap-2 transition-all disabled:opacity-60 ${
                 type === 'INCOME'
                   ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
-                  : 'bg-[#0A1F1C] hover:bg-slate-800 shadow-slate-900/20'
+                  : type === 'TRANSFER'
+                    ? 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-600/20'
+                    : 'bg-[#0A1F1C] hover:bg-slate-800 shadow-slate-900/20'
               }`}
             >
               {isSubmitting ? (
@@ -305,7 +437,7 @@ export default function AddTransactionModal({
               ) : (
                 <>
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>บันทึกรายการ</span>
+                  <span>{isEditing ? 'บันทึกการแก้ไข' : 'บันทึกรายการ'}</span>
                 </>
               )}
             </button>

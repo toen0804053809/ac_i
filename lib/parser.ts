@@ -1,6 +1,6 @@
 export interface ParsedTransaction {
   amount: number;
-  type: 'INCOME' | 'EXPENSE';
+  type: 'INCOME' | 'EXPENSE' | 'TRANSFER';
   category: string;
   bankSource: string;
   rawMessage: string;
@@ -66,6 +66,10 @@ const CATEGORY_RULES: { category: string; keywords: string[] }[] = [
 const IGNORE_KEYWORDS = [
   'otp', 'รหัสผ่าน', 'ref:', 'รหัสยืนยัน', 'password', 'รหัสอ้างอิงเพื่อยืนยัน',
   'เข้าสู่ระบบ', 'login'
+];
+
+const TRANSFER_KEYWORDS = [
+  'โอนย้าย', 'ย้ายเงิน', 'ย้ายบัญชี', 'โอนเข้าบัญชีตัวเอง', 'โอนระหว่างบัญชี', 'self transfer', 'transfer'
 ];
 
 const INCOME_KEYWORDS = [
@@ -141,12 +145,12 @@ export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync
 
   // 1. Detect Bank Source
   let bankSource = defaultSource;
-  if (/kbank|กสิกร|k plus|kplus/i.test(cleanText)) bankSource = 'KBank';
+  if (/kbank|kasikorn|กสิกร|k plus|kplus/i.test(cleanText)) bankSource = 'KBank';
   else if (/scb|ไทยพาณิชย์|แม่มณี/i.test(cleanText)) bankSource = 'SCB';
-  else if (/ktb|กรุงไทย|next|connext/i.test(cleanText)) bankSource = 'Krungthai';
+  else if (/ktb|krungthai|กรุงไทย|next|connext/i.test(cleanText)) bankSource = 'Krungthai';
   else if (/ttb|ทีทีบี/i.test(cleanText)) bankSource = 'TTB';
-  else if (/bbl|กรุงเทพ|บัวหลวง/i.test(cleanText)) bankSource = 'Bangkok Bank';
-  else if (/bay|กรุงศรี|kma/i.test(cleanText)) bankSource = 'Krungsri';
+  else if (/bbl|bangkokbank|กรุงเทพ|บัวหลวง/i.test(cleanText)) bankSource = 'Bangkok Bank';
+  else if (/bay|krungsri|กรุงศรี|kma/i.test(cleanText)) bankSource = 'Krungsri';
   else if (/gsb|ออมสิน|mymo/i.test(cleanText)) bankSource = 'GSB';
   else if (/truemoney|ทรูมันนี่/i.test(cleanText)) bankSource = 'TrueMoney';
   else if (/promptpay|พร้อมเพย์/i.test(cleanText)) bankSource = 'PromptPay';
@@ -157,11 +161,14 @@ export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync
     return null;
   }
 
-  // 3. Determine Type (INCOME or EXPENSE)
-  let type: 'INCOME' | 'EXPENSE' = 'EXPENSE';
+  // 3. Determine Type (INCOME, EXPENSE, or TRANSFER)
+  let type: 'INCOME' | 'EXPENSE' | 'TRANSFER' = 'EXPENSE';
   let confidence: 'HIGH' | 'MEDIUM' | 'LOW' = 'LOW';
 
-  if (cleanText.startsWith('+')) {
+  if (TRANSFER_KEYWORDS.some(kw => lowerText.includes(kw))) {
+    type = 'TRANSFER';
+    confidence = 'HIGH';
+  } else if (cleanText.startsWith('+')) {
     type = 'INCOME';
     confidence = 'HIGH';
   } else if (cleanText.startsWith('-')) {
@@ -200,12 +207,19 @@ export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync
   }
 
   // 4. Determine Category
-  let category = type === 'INCOME' ? 'เงินเดือนและรายได้' : 'อื่นๆ';
-  for (const rule of CATEGORY_RULES) {
-    const matched = rule.keywords.some(kw => lowerText.includes(kw));
-    if (matched) {
-      category = rule.category;
-      break;
+  let category =
+    type === 'TRANSFER'
+      ? 'โอนย้ายบัญชี'
+      : type === 'INCOME'
+        ? 'เงินเดือนและรายได้'
+        : 'อื่นๆ';
+  if (type !== 'TRANSFER') {
+    for (const rule of CATEGORY_RULES) {
+      const matched = rule.keywords.some(kw => lowerText.includes(kw));
+      if (matched) {
+        category = rule.category;
+        break;
+      }
     }
   }
 
