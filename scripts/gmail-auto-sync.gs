@@ -1,5 +1,5 @@
 // =========================================================================
-// SmartLedger - Gmail Bank Notification Auto-Sync (Google Apps Script)
+// SmartLedger - Gmail Bank Notification Auto-Sync (Google Apps Script v2)
 // วางโค้ดนี้ที่ https://script.google.com แล้วตั้ง Trigger รันทุก 1 หรือ 5 นาที
 // =========================================================================
 
@@ -8,7 +8,7 @@ const API_URL = 'https://acl-snowy.vercel.app/api/auto-sync';
 // 👇 ตั้งชื่อเจ้าของบัญชี Gmail นี้:
 // - ใน Gmail ของคุณณัฐวุฒิ ใส่: 'ณัฐวุฒิ'
 // - ใน Gmail ของคุณธัญญานุช ใส่: 'ธัญญานุช'
-const OWNER_NAME = 'ณัฐวุฒิ';
+const OWNER_NAME = 'ธัญญานุช';
 
 // ถ้าคุณตั้งค่า AUTO_SYNC_SECRET บน Vercel ไว้ ให้กรอกรหัสเดียวกันที่นี่ (ถ้าไม่ได้ตั้ง ปล่อยว่าง '' ได้เลย)
 const AUTO_SYNC_SECRET = '';
@@ -16,16 +16,26 @@ const AUTO_SYNC_SECRET = '';
 // ชื่อป้ายกำกับ (Label) ใน Gmail สำหรับอีเมลที่ซิงค์แล้ว (กันบันทึกซ้ำ)
 const LABEL_NAME = 'AutoSynced';
 
-// รายชื่อธนาคารและโดเมนอีเมลที่ต้องการดึงข้อมูล (เพิ่มได้ตามต้องการ)
+// รายชื่อธนาคารและโดเมนอีเมลที่รองรับ (ครบทุกธนาคารไทย)
 const BANK_DOMAINS = [
-  { domain: 'kasikornbank.com', name: 'KBank (Email)' },
-  { domain: 'scb.co.th', name: 'SCB (Email)' },
-  { domain: 'krungthai.com', name: 'Krungthai (Email)' },
-  { domain: 'ttbbank.com', name: 'TTB (Email)' },
-  { domain: 'bangkokbank.com', name: 'Bangkok Bank (Email)' },
-  { domain: 'krungsri.com', name: 'Krungsri (Email)' },
-  { domain: 'gsb.or.th', name: 'GSB (Email)' },
-  { domain: 'truemoney.com', name: 'TrueMoney (Email)' },
+  { domain: 'kasikornbank.com', name: 'KBank' },
+  { domain: 'kbank.co.th', name: 'KBank' },
+  { domain: 'scb.co.th', name: 'SCB' },
+  { domain: 'scbeasy.com', name: 'SCB' },
+  { domain: 'krungthai.com', name: 'Krungthai' },
+  { domain: 'ktb.co.th', name: 'Krungthai' },
+  { domain: 'bangkokbank.com', name: 'Bangkok Bank' },
+  { domain: 'bualuang.co.th', name: 'Bangkok Bank' },
+  { domain: 'bbl.co.th', name: 'Bangkok Bank' },
+  { domain: 'ttbbank.com', name: 'TTB' },
+  { domain: 'tmbbank.com', name: 'TTB' },
+  { domain: 'krungsri.com', name: 'Krungsri' },
+  { domain: 'bay.co.th', name: 'Krungsri' },
+  { domain: 'gsb.or.th', name: 'GSB' },
+  { domain: 'baac.or.th', name: 'BAAC' },
+  { domain: 'uob.co.th', name: 'UOB' },
+  { domain: 'cimbt.com', name: 'CIMB' },
+  { domain: 'truemoney.com', name: 'TrueMoney' },
 ];
 
 // ช่วยดึงข้อความสะอาดๆ จากอีเมล (รองรับทั้ง Plain Text และ HTML)
@@ -47,7 +57,6 @@ function extractCleanEmailText(msg) {
     .slice(0, 1500);
 }
 
-// ตรวจจับชื่อธนาคารจากอีเมลผู้ส่ง
 function detectBankFromSender(fromStr) {
   const lower = (fromStr || '').toLowerCase();
   for (const bank of BANK_DOMAINS) {
@@ -68,15 +77,15 @@ function syncBankEmails() {
   }
 
   const fromQuery = BANK_DOMAINS.map((b) => `from:${b.domain}`).join(' OR ');
-  const query = `in:inbox -label:${LABEL_NAME} newer_than:2d (${fromQuery})`;
+  const query = `-in:trash -in:spam -label:${LABEL_NAME} newer_than:2d (${fromQuery})`;
   const threads = GmailApp.search(query, 0, 20);
 
   if (threads.length === 0) {
-    Logger.log('ไม่พบอีเมลธนาคารใหม่');
+    Logger.log(`[${OWNER_NAME}] ไม่พบอีเมลธนาคารใหม่`);
     return;
   }
 
-  Logger.log(`พบอีเมลธนาคารใหม่จำนวน ${threads.length} รายการ`);
+  Logger.log(`[${OWNER_NAME}] พบอีเมลธนาคารใหม่จำนวน ${threads.length} รายการ`);
 
   for (const thread of threads) {
     const messages = thread.getMessages();
@@ -110,7 +119,7 @@ function syncBankEmails() {
         });
 
         const code = res.getResponseCode();
-        Logger.log(`[${code}] ${subject} => ${res.getContentText()}`);
+        Logger.log(`[${code}] (${OWNER_NAME}) ${subject} => ${res.getContentText()}`);
 
         if (code >= 400) {
           threadOk = false;
@@ -121,7 +130,6 @@ function syncBankEmails() {
       }
     }
 
-    // ติดป้าย AutoSynced เพื่อป้องกันไม่ให้ดึงอีเมลเดิมซ้ำ
     if (threadOk) {
       thread.addLabel(label);
     }
@@ -129,30 +137,36 @@ function syncBankEmails() {
 }
 
 // =========================================================================
-// ฟังก์ชันช่วยตรวจสอบ (กดรันเองได้): ดูตัวอย่างอีเมลธนาคารล่าสุดใน Gmail
+// ฟังก์ชันล้างป้ายแล้วลองส่งอีเมลธนาคาร 2 วันล่าสุดใหม่ (กดรันเองเมื่อแก้บั๊กเสร็จ)
 // =========================================================================
-function previewBankEmails() {
-  const fromQuery = BANK_DOMAINS.map((b) => `from:${b.domain}`).join(' OR ');
-  const query = `in:inbox newer_than:7d (${fromQuery})`;
-  const threads = GmailApp.search(query, 0, 5);
-
-  if (threads.length === 0) {
-    Logger.log('ยังไม่พบอีเมลจากธนาคารใน 7 วันที่ผ่านมา');
-    return;
+function retryRecentEmails() {
+  const label = GmailApp.getUserLabelByName(LABEL_NAME);
+  if (label) {
+    const labeledThreads = GmailApp.search(`label:${LABEL_NAME} newer_than:2d`, 0, 20);
+    for (const t of labeledThreads) {
+      t.removeLabel(label);
+    }
+    Logger.log(`ล้างป้าย ${LABEL_NAME} ออก ${labeledThreads.length} รายการ`);
   }
+  syncBankEmails();
+}
 
+// =========================================================================
+// ฟังก์ชันช่วยตรวจสอบ: ดูอีเมลทั้งหมด 5 ฉบับล่าสุดใน Gmail (เพื่อเช็คชื่อผู้ส่ง)
+// =========================================================================
+function previewRecentInbox() {
+  const threads = GmailApp.search('-in:trash -in:spam newer_than:3d', 0, 5);
   for (const thread of threads) {
     const msg = thread.getMessages()[0];
     Logger.log('----------------------------------------');
     Logger.log('From: ' + msg.getFrom());
     Logger.log('Subject: ' + msg.getSubject());
-    Logger.log('Body: ' + extractCleanEmailText(msg).slice(0, 300));
+    Logger.log('Body: ' + extractCleanEmailText(msg).slice(0, 250));
   }
 }
 
 // =========================================================================
 // ฟังก์ชันเสริม: ตั้ง Trigger เวลา 21:00 ทุกวัน เพื่อส่งสรุปยอดประจำวันเข้า LINE
-// (ต้องตั้งตัวแปร LINE_USER_ID และ CRON_SECRET หรือ AUTO_SYNC_SECRET บน Vercel ก่อน)
 // =========================================================================
 function sendDailyLineSummary() {
   const summaryUrl = 'https://acl-snowy.vercel.app/api/cron/daily-summary?scope=today';

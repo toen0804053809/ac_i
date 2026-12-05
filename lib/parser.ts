@@ -62,14 +62,12 @@ const CATEGORY_RULES: { category: string; keywords: string[] }[] = [
   },
 ];
 
-// ข้อความที่ไม่ใช่รายการเงินเข้า-ออก (เช่น OTP, โปรโมชัน)
-const IGNORE_KEYWORDS = [
-  'otp', 'รหัสผ่าน', 'ref:', 'รหัสยืนยัน', 'password', 'รหัสอ้างอิงเพื่อยืนยัน',
-  'เข้าสู่ระบบ', 'login'
-];
+// กรองเฉพาะข้อความรหัส OTP จริงๆ (ห้ามกรองคำว่า Ref: หรือ รหัสผ่าน เพราะอีเมลโอนเงินธนาคารมีคำเหล่านี้ในเลขอ้างอิง/หมายเหตุด้านล่างเสมอ)
+const OTP_REGEX =
+  /(?:รหัส\s*otp|\botp\b|รหัสผ่านใช้ครั้งเดียว|one-time\s*password|รหัสยืนยันตัวตน|รหัสยืนยันการทำรายการ)/i;
 
 const TRANSFER_KEYWORDS = [
-  'โอนย้าย', 'ย้ายเงิน', 'ย้ายบัญชี', 'โอนเข้าบัญชีตัวเอง', 'โอนระหว่างบัญชี', 'self transfer', 'transfer'
+  'โอนย้าย', 'ย้ายเงิน', 'ย้ายบัญชี', 'โอนเข้าบัญชีตัวเอง', 'โอนระหว่างบัญชี', 'self transfer'
 ];
 
 const INCOME_KEYWORDS = [
@@ -82,22 +80,26 @@ const EXPENSE_KEYWORDS = [
   'เงินออก', 'โอนเงินออก', 'โอนเงิน', 'จ่าย', 'ชำระ', 'หักบัญชี', 'โอนออก',
   'ถอนเงิน', 'ถอน', 'ซื้อ', 'ค่า', 'expense', 'payment', 'paid', 'withdraw',
   'spent', 'หักเงิน', 'หักยอด', 'ตัดบัตร', 'รูดบัตร', 'ชำระเงิน', 'โอนสำเร็จ',
-  'รายการใช้จ่าย', 'จ่ายบิล', 'ใช้จ่าย'
+  'รายการใช้จ่าย', 'จ่ายบิล', 'ใช้จ่าย', 'โอน/จ่าย'
 ];
 
 // Helper to extract amount numbers correctly (handling commas, decimals, and ignoring balance/dates/accounts)
 function extractAmount(text: string): number | null {
-  // ตัดข้อความส่วน "ยอดคงเหลือ" ออกก่อน เพื่อไม่ให้เผลอดึงยอดคงเหลือมาเป็นยอดธุรกรรม
-  const textWithoutBalance = text.replace(/(?:ยอดคงเหลือ|คงเหลือ|ยอดเงินคงเหลือ|balance)[\s\S]*$/i, '').trim() || text;
+  // ตัดข้อความส่วน "ยอดคงเหลือ" / "ยอดเงินที่ใช้ได้" / "ใช้ได้" ออกก่อน เพื่อไม่ให้เผลอดึงยอดคงเหลือมาเป็นยอดธุรกรรม
+  const textWithoutBalance =
+    text
+      .replace(/(?:ยอดเงินคงเหลือ|ยอดคงเหลือ|คงเหลือ|ยอดเงินที่ใช้ได้|ยอดที่ใช้ได้|ใช้ได้|available\s*balance|balance)[\s\S]*$/i, '')
+      .trim() || text;
 
-  // ลบวันที่ (dd/mm/yyyy), เวลา (hh:mm), และเลขบัญชีที่ปิดบัง (xxx-x-x1234-x, x1234) เพื่อไม่ให้ปนกับยอดเงิน
+  // ลบวันที่ (dd/mm/yyyy), เวลา (hh:mm), และเลขบัญชีที่ปิดบัง (xxx-x-x1234-x, X0713, XX6878)
   const sanitized = textWithoutBalance
     .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
     .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
     .replace(/[xX*]{1,5}[-xX*\d]*\d{2,4}[-xX*]*/g, ' ');
 
-  // 1. Look for explicit pattern: (จำนวน/ยอดเงิน/เงิน) [number] (บาท/บ./baht/thb)
-  const patternWithContext = /(?:จำนวน|ยอดเงิน|ยอด|เงิน)?\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:บาท|บ\.|baht|thb)/i;
+  // 1. Explicit pattern with currency suffix: 1,250.00 บาท / 100.00บ / 1.00฿ / 500 THB
+  const patternWithContext =
+    /(?:จำนวนเงิน|จำนวน|ยอดเงิน|ยอด|เงิน)?\s*:?\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:บาท|บ\.|บ(?=\s|$)|baht|thb|฿)/i;
   const matchContext = sanitized.match(patternWithContext);
   if (matchContext && matchContext[1]) {
     const val = parseFloat(matchContext[1].replace(/,/g, ''));
@@ -105,15 +107,17 @@ function extractAmount(text: string): number | null {
   }
 
   // 1.5 Currency prefix pattern: THB 1,250.00 or ฿150.00
-  const patternPrefixCurrency = /(?:THB|฿)\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i;
+  const patternPrefixCurrency =
+    /(?:THB|฿)\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i;
   const matchPrefixCurrency = sanitized.match(patternPrefixCurrency);
   if (matchPrefixCurrency && matchPrefixCurrency[1]) {
     const val = parseFloat(matchPrefixCurrency[1].replace(/,/g, ''));
     if (!isNaN(val) && val > 0) return val;
   }
 
-  // 2. Look for sign prefixed number: +500, -250.50
-  const patternSign = /(?:^|\s)([+-])\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/;
+  // 2. Sign prefixed number: +500, -250.50
+  const patternSign =
+    /(?:^|\s)([+-])\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/;
   const matchSign = sanitized.match(patternSign);
   if (matchSign && matchSign[2]) {
     const val = parseFloat(matchSign[2].replace(/,/g, ''));
@@ -121,8 +125,8 @@ function extractAmount(text: string): number | null {
   }
 
   // 3. Fallback: match any number with optional commas and decimals
-  // Note: [0-9]{1,3}(?:,[0-9]{3})+ must be tested FIRST, then plain [0-9]+
-  const patternGeneral = /(?:^|[^\d,])([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?:[^\d,]|$)/;
+  const patternGeneral =
+    /(?:^|[^\d,])([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?:[^\d,]|$)/;
   const matchGeneral = sanitized.match(patternGeneral);
   if (matchGeneral && matchGeneral[1]) {
     const val = parseFloat(matchGeneral[1].replace(/,/g, ''));
@@ -132,26 +136,32 @@ function extractAmount(text: string): number | null {
   return null;
 }
 
-export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync'): ParsedTransaction | null {
+export function parseTransactionMessage(
+  text: string,
+  defaultSource = 'LINE Sync'
+): ParsedTransaction | null {
   if (!text || typeof text !== 'string') return null;
 
   const cleanText = text.trim();
   const lowerText = cleanText.toLowerCase();
 
-  // 0. ข้ามข้อความ OTP หรือการแจ้งเตือนเข้าสู่ระบบ
-  if (IGNORE_KEYWORDS.some(kw => lowerText.includes(kw))) {
+  // 0. ข้ามเฉพาะข้อความรหัส OTP จริงๆ
+  if (OTP_REGEX.test(cleanText)) {
     return null;
   }
 
   // 1. Detect Bank Source
   let bankSource = defaultSource;
-  if (/kbank|kasikorn|กสิกร|k plus|kplus/i.test(cleanText)) bankSource = 'KBank';
+  if (/kbank|kasikorn|กสิกร|k\s*plus/i.test(cleanText)) bankSource = 'KBank';
   else if (/scb|ไทยพาณิชย์|แม่มณี/i.test(cleanText)) bankSource = 'SCB';
   else if (/ktb|krungthai|กรุงไทย|next|connext/i.test(cleanText)) bankSource = 'Krungthai';
-  else if (/ttb|ทีทีบี/i.test(cleanText)) bankSource = 'TTB';
-  else if (/bbl|bangkokbank|กรุงเทพ|บัวหลวง/i.test(cleanText)) bankSource = 'Bangkok Bank';
+  else if (/ttb|tmb|ทีทีบี|ทหารไทยธนชาต/i.test(cleanText)) bankSource = 'TTB';
+  else if (/bbl|bangkok\s*bank|bualuang|กรุงเทพ|บัวหลวง/i.test(cleanText)) bankSource = 'Bangkok Bank';
   else if (/bay|krungsri|กรุงศรี|kma/i.test(cleanText)) bankSource = 'Krungsri';
   else if (/gsb|ออมสิน|mymo/i.test(cleanText)) bankSource = 'GSB';
+  else if (/baac|ธ\.?ก\.?ส/i.test(cleanText)) bankSource = 'BAAC';
+  else if (/uob|ยูโอบี/i.test(cleanText)) bankSource = 'UOB';
+  else if (/cimb|ซีไอเอ็มบี/i.test(cleanText)) bankSource = 'CIMB';
   else if (/truemoney|ทรูมันนี่/i.test(cleanText)) bankSource = 'TrueMoney';
   else if (/promptpay|พร้อมเพย์/i.test(cleanText)) bankSource = 'PromptPay';
 
@@ -165,7 +175,7 @@ export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync
   let type: 'INCOME' | 'EXPENSE' | 'TRANSFER' = 'EXPENSE';
   let confidence: 'HIGH' | 'MEDIUM' | 'LOW' = 'LOW';
 
-  if (TRANSFER_KEYWORDS.some(kw => lowerText.includes(kw))) {
+  if (TRANSFER_KEYWORDS.some((kw) => lowerText.includes(kw))) {
     type = 'TRANSFER';
     confidence = 'HIGH';
   } else if (cleanText.startsWith('+')) {
@@ -175,8 +185,8 @@ export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync
     type = 'EXPENSE';
     confidence = 'HIGH';
   } else {
-    const hasIncome = INCOME_KEYWORDS.some(kw => lowerText.includes(kw));
-    const hasExpense = EXPENSE_KEYWORDS.some(kw => lowerText.includes(kw));
+    const hasIncome = INCOME_KEYWORDS.some((kw) => lowerText.includes(kw));
+    const hasExpense = EXPENSE_KEYWORDS.some((kw) => lowerText.includes(kw));
 
     if (hasIncome && !hasExpense) {
       type = 'INCOME';
@@ -185,15 +195,14 @@ export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync
       type = 'EXPENSE';
       confidence = 'HIGH';
     } else if (hasIncome && hasExpense) {
-      // Find earliest keyword index
       const firstIncomePos = Math.min(
-        ...INCOME_KEYWORDS.map(kw => {
+        ...INCOME_KEYWORDS.map((kw) => {
           const idx = lowerText.indexOf(kw);
           return idx === -1 ? Infinity : idx;
         })
       );
       const firstExpensePos = Math.min(
-        ...EXPENSE_KEYWORDS.map(kw => {
+        ...EXPENSE_KEYWORDS.map((kw) => {
           const idx = lowerText.indexOf(kw);
           return idx === -1 ? Infinity : idx;
         })
@@ -215,7 +224,7 @@ export function parseTransactionMessage(text: string, defaultSource = 'LINE Sync
         : 'อื่นๆ';
   if (type !== 'TRANSFER') {
     for (const rule of CATEGORY_RULES) {
-      const matched = rule.keywords.some(kw => lowerText.includes(kw));
+      const matched = rule.keywords.some((kw) => lowerText.includes(kw));
       if (matched) {
         category = rule.category;
         break;
