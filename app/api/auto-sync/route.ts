@@ -3,9 +3,13 @@ import { supabaseServer } from '@/lib/supabaseServer';
 import { parseTransactionMessage } from '@/lib/parser';
 import { PRIMARY_OWNER } from '@/lib/constants';
 
-// คำสำคัญที่ยืนยันว่า Notification นี้เป็นเรื่องการเงินจริง (ป้องกันข้อความทั่วไป เช่น "2 ข้อความใหม่" หลุดเข้ามา)
+// คำสำคัญที่ยืนยันว่า Notification นี้เป็นเรื่องการเงินจริง (ต้องมีหน่วยเงินที่มีตัวเลขนำหน้า หรือคำธุรกรรมการเงินจริง)
 const FINANCIAL_SIGNAL_REGEX =
-  /(บาท|บ\.|บ(?=\s|$)|thb|baht|฿|เงินเข้า|เงินออก|รับโอน|โอนเงิน|โอนออก|โอนเข้า|ชำระ|จ่ายเงิน|หักบัญชี|หักเงิน|หักยอด|ถอนเงิน|ตัดบัตร|รูดบัตร|ฝากเงิน|เงินเดือน|ยอดเข้า|ยอดเงิน|โอนย้าย|transfer|payment|withdrawal|deposit|debit|credit)/i;
+  /(บาท|\d\s*บ(?:\.|\s|$)|thb|baht|฿|เงินเข้า|เงินออก|รับโอน|โอนเงิน|โอนออก|โอนเข้า|ชำระค่า|ชำระเงิน|จ่ายเงิน|หักบัญชี|หักเงิน|หักยอด|ถอนเงิน|ตัดบัตร|รูดบัตร|ฝากเงิน|เงินเดือน|ยอดเข้า|ยอดเงิน|โอนย้าย|จำนวนเงิน)/i;
+
+// หัวข้ออีเมล/แจ้งเตือนที่ไม่ใช่ธุรกรรมเงินเข้า-ออก (เช่น e-Statement รายเดือน หรือแจ้งเตือนการ Login)
+const NON_TRANSACTION_TITLE_REGEX =
+  /(e-statement|ใบแจ้งรายการเดินบัญชี|แจ้งเตือนการเข้าสู่ระบบ|login\s+via|เข้าสู่ระบบสำเร็จ|ยืนยันอีเมล|รหัส\s*otp|one-time\s*password|เปลี่ยนแปลงอีเมล|welcome\s+to)/i;
 
 function isMissingOwnerColumnError(message?: string): boolean {
   if (!message) return false;
@@ -84,7 +88,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. กรองเฉพาะแจ้งเตือนการเงินจริง
+    // 2. ข้ามหัวข้ออีเมลที่ไม่ใช่รายการโอน/จ่ายจริง (เช่น e-Statement หรือแจ้งเตือนการ Login)
+    if (title && NON_TRANSACTION_TITLE_REGEX.test(title)) {
+      return NextResponse.json({
+        success: true,
+        skipped: true,
+        reason: 'Non-transaction email title ignored (statement/login/otp)',
+      });
+    }
+
+    // กรองเฉพาะแจ้งเตือนการเงินจริง
     if (!FINANCIAL_SIGNAL_REGEX.test(combinedText)) {
       return NextResponse.json({
         success: true,
@@ -93,9 +106,9 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 3. แกะข้อมูลด้วย Regex Parser
+    // 3. แกะข้อมูลด้วย Regex Parser (โหมด requireCurrency: ต้องมีหน่วยเงินหรือป้ายจำนวนเงินชัดเจน)
     const defaultSource = source || 'Mobile Auto Sync';
-    const parsed = parseTransactionMessage(combinedText, defaultSource);
+    const parsed = parseTransactionMessage(combinedText, defaultSource, { requireCurrency: true });
 
     if (!parsed) {
       return NextResponse.json({

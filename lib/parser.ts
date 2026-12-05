@@ -84,7 +84,7 @@ const EXPENSE_KEYWORDS = [
 ];
 
 // Helper to extract amount numbers correctly (handling commas, decimals, and ignoring balance/dates/accounts)
-function extractAmount(text: string): number | null {
+function extractAmount(text: string, requireCurrency = false): number | null {
   // ตัดข้อความส่วน "ยอดคงเหลือ" / "ยอดเงินที่ใช้ได้" / "ใช้ได้" ออกก่อน เพื่อไม่ให้เผลอดึงยอดคงเหลือมาเป็นยอดธุรกรรม
   const textWithoutBalance =
     text
@@ -115,7 +115,21 @@ function extractAmount(text: string): number | null {
     if (!isNaN(val) && val > 0) return val;
   }
 
-  // 2. Sign prefixed number: +500, -250.50
+  // ถ้าอยู่ในโหมด requireCurrency (เช่น Auto-Sync อีเมล/แจ้งเตือนธนาคาร)
+  // ห้ามดึงตัวเลขลอยๆ อย่าง "8 หลัก" หรือ "วันที่ 4 ธันวาคม" มาเป็นยอดเงินเด็ดขาด
+  if (requireCurrency) {
+    // อนุญาตเฉพาะกรณีที่มีป้ายกำกับยอดเงินชัดเจน เช่น "จำนวนเงิน: 350.00" หรือ "Amount: 500.00"
+    const labeledAmount = sanitized.match(
+      /(?:จำนวนเงิน|ยอดเงิน|amount)\s*:?\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i
+    );
+    if (labeledAmount && labeledAmount[1]) {
+      const val = parseFloat(labeledAmount[1].replace(/,/g, ''));
+      if (!isNaN(val) && val > 0) return val;
+    }
+    return null;
+  }
+
+  // 2. Sign prefixed number: +500, -250.50 (สำหรับแชท LINE)
   const patternSign =
     /(?:^|\s)([+-])\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/;
   const matchSign = sanitized.match(patternSign);
@@ -124,7 +138,7 @@ function extractAmount(text: string): number | null {
     if (!isNaN(val) && val > 0) return val;
   }
 
-  // 3. Fallback: match any number with optional commas and decimals
+  // 3. Fallback: match any number with optional commas and decimals (สำหรับแชท LINE เช่น "ข้าว 50")
   const patternGeneral =
     /(?:^|[^\d,])([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?:[^\d,]|$)/;
   const matchGeneral = sanitized.match(patternGeneral);
@@ -138,7 +152,8 @@ function extractAmount(text: string): number | null {
 
 export function parseTransactionMessage(
   text: string,
-  defaultSource = 'LINE Sync'
+  defaultSource = 'LINE Sync',
+  options?: { requireCurrency?: boolean }
 ): ParsedTransaction | null {
   if (!text || typeof text !== 'string') return null;
 
@@ -166,7 +181,7 @@ export function parseTransactionMessage(
   else if (/promptpay|พร้อมเพย์/i.test(cleanText)) bankSource = 'PromptPay';
 
   // 2. Extract Amount
-  const amount = extractAmount(cleanText);
+  const amount = extractAmount(cleanText, Boolean(options?.requireCurrency));
   if (amount === null || isNaN(amount) || amount <= 0) {
     return null;
   }
